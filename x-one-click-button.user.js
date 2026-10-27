@@ -2,7 +2,7 @@
 // @name           X One Click Button
 // @name:ja        X One Click Button
 // @namespace      https://github.com/hakhatz2486/x-one-click-button
-// @version        1.2.1
+// @version        1.3.0
 // @description    Adds one-click buttons to block, mute, or unfollow accounts directly from posts and following/follower lists on X (Twitter).
 // @description:ja X(Twitter)のポストやフォロー中/フォロワーの一覧に対し、ブロック、ミュート、フォロー解除等の操作をワンクリックで実行できるボタンを追加します。
 // @author         hakhatz2486
@@ -17,6 +17,9 @@
 // @grant          none
 // @run-at         document-end
 // ==/UserScript==
+
+// Xの標準メニューと確認ダイアログをクリックで自動操作し、APIを使わずにアカウント操作を行う。
+// Xは旧UI(data-testidあり)と新UI(data-testidなし、data-slot="xds-*"の部品)をアカウント単位で出し分けているため、要素の取得は get* 関数に集約し、旧UIのセレクタを試してから新UIのセレクタを試す。
 
 (function () {
     "use strict";
@@ -169,20 +172,7 @@
 
             // 3. 必要な場合は今回表示された確認ダイアログだけを操作する
             if (config.needsConfirm) {
-                const confirmSelector =
-                    '[data-testid="confirmationSheetConfirm"]';
-                const existingConfirmButtons =
-                    getVisibleElements(confirmSelector);
-                targetMenuItem.click();
-                const confirmButton = await waitForNewElement(
-                    confirmSelector,
-                    existingConfirmButtons,
-                );
-                if (!confirmButton) {
-                    document.body.click(); // ダイアログを閉じる
-                    return false;
-                }
-                confirmButton.click();
+                return clickAndConfirm(targetMenuItem);
             } else {
                 targetMenuItem.click();
                 // 確認が不要な場合(ミュートなど)は処理完了を少し待つ
@@ -197,8 +187,47 @@
         }
     }
 
-    async function executeCurrentMenuAction(container, selector, actionType) {
-        const menuBtn = container.querySelector(selector);
+    // 旧UIは確定ボタン自体にtestidがあるが、新UIはダイアログ全体しか識別できないため、ダイアログを待ってから中の確定ボタンを探す。
+    const CONFIRM_TARGET_SELECTOR = [
+        '[data-testid="confirmationSheetConfirm"]',
+        '[role="dialog"][data-slot="xds-modal-surface"]',
+    ].join(",");
+
+    function getConfirmButton(target) {
+        if (target.matches('[data-testid="confirmationSheetConfirm"]')) {
+            return target;
+        }
+        // 新UIのダイアログはキャンセル、確定の順に並ぶ。
+        // 確定ボタンの文言は操作ごとに異なり、表示言語にも依存するため、位置で判定する。
+        return (
+            [
+                ...target.querySelectorAll('button[data-slot="xds-button"]'),
+            ].at(-1) || null
+        );
+    }
+
+    // triggerのクリックで新しく開いた確認ダイアログだけを確定する
+    async function clickAndConfirm(trigger) {
+        const existingTargets = getVisibleElements(CONFIRM_TARGET_SELECTOR);
+        trigger.click();
+
+        const target = await waitForNewElement(
+            CONFIRM_TARGET_SELECTOR,
+            existingTargets,
+        );
+        const confirmButton = target && getConfirmButton(target);
+        if (!confirmButton) {
+            document.body.click(); // ダイアログを閉じる
+            return false;
+        }
+
+        confirmButton.click();
+        return true;
+    }
+
+    // Reactの再描画で要素が差し替わることがあるため、クリック直前にメニューボタンを取得し直す。
+    async function executeCurrentMenuAction(getMenuButton, actionType) {
+        const menuBtn = getMenuButton();
         if (!menuBtn) return false;
         return executeAction(menuBtn, actionType);
     }
@@ -207,26 +236,10 @@
     async function executeUnfollowButton(cell) {
         try {
             // Reactの再描画後も現在の標準ボタンを使う。
-            const unfollowBtn = cell.querySelector(
-                'button[data-testid$="-unfollow"]',
-            );
+            const unfollowBtn = getNativeUnfollowButton(cell);
             if (!unfollowBtn) return false;
 
-            const confirmSelector = '[data-testid="confirmationSheetConfirm"]';
-            const existingConfirmButtons = getVisibleElements(confirmSelector);
-            unfollowBtn.click();
-
-            const confirmButton = await waitForNewElement(
-                confirmSelector,
-                existingConfirmButtons,
-            );
-            if (!confirmButton) {
-                document.body.click();
-                return false;
-            }
-
-            confirmButton.click();
-            return true;
+            return await clickAndConfirm(unfollowBtn);
         } catch (e) {
             console.error("DOM click unfollow failed:", e);
             document.body.click();
@@ -462,16 +475,69 @@
         return btn;
     }
 
-    // Grokアクションボタンとカスタムボタン(Mute等)の間に「興味がない」ボタンを配置する
-    function placeNotInterestedButton(tweet, targetContainer, notInterestedBtn) {
-        const grokBtn = [...tweet.querySelectorAll("[aria-label]")].find(
+    // 新UIのポストはdata-testidを持たないため、旧UIにはない新UI専用部品の三点メニューを持つarticleを新UIのポストとみなす。
+    const NEW_UI_MENU_BUTTON_SELECTOR =
+        'button[data-slot="xds-menu-trigger"][aria-haspopup="menu"]';
+
+    function getUnprocessedPosts() {
+        const oldPosts = document.querySelectorAll(
+            'article[data-testid="tweet"]:not([data-custom-action-added])',
+        );
+        const newPosts = [
+            ...document.querySelectorAll(
+                "article:not([data-testid]):not([data-custom-action-added])",
+            ),
+        ].filter((article) =>
+            article.querySelector(NEW_UI_MENU_BUTTON_SELECTOR),
+        );
+        return [...oldPosts, ...newPosts];
+    }
+
+    function getPostMenuButton(post) {
+        // 新UIではリポスト・共有もメニューボタンだが、ヘッダーの三点メニューが常にDOM順で最初に来る。
+        // 詳細ページでは返信欄の三点メニューもarticle内に入るが、これもヘッダーより後ろにある。
+        return (
+            post.querySelector('[data-testid="caret"]') ||
+            post.querySelector(NEW_UI_MENU_BUTTON_SELECTOR)
+        );
+    }
+
+    function getGrokButton(post, menuBtn) {
+        const oldGrokBtn = [...post.querySelectorAll("[aria-label]")].find(
             (el) =>
                 (el.getAttribute("aria-label") || "")
                     .toLocaleLowerCase()
                     .includes("grok"),
         );
+        if (oldGrokBtn) return oldGrokBtn;
 
-        // Grokボタンを内包する分岐が見つかった位置に挿入する。
+        // 新UIのGrokボタンのラベルは「このポストを説明する」等で"grok"を含まないため、三点メニューと同じ親に並ぶ通常ボタンとして探す。
+        return (
+            [
+                ...menuBtn.parentElement.querySelectorAll(
+                    'button[data-slot="xds-button"]',
+                ),
+            ].find((button) => button !== menuBtn) || null
+        );
+    }
+
+    // Grokアクションボタンとカスタムボタン(Mute等)の間に「興味がない」ボタンを配置する
+    function placeNotInterestedButton(
+        tweet,
+        targetContainer,
+        grokBtn,
+        notInterestedBtn,
+    ) {
+        // 新UIではGrokボタンが三点メニューと同じコンテナ内にある。
+        if (grokBtn && targetContainer.contains(grokBtn)) {
+            const grokBranch = [...targetContainer.children].find((child) =>
+                child.contains(grokBtn),
+            );
+            targetContainer.insertBefore(notInterestedBtn, grokBranch);
+            return;
+        }
+
+        // 旧UIではGrokボタンが別の分岐にあるため、それを内包する分岐が見つかった位置に挿入する。
         if (grokBtn) {
             let node = targetContainer;
             while (node.parentElement && node !== tweet) {
@@ -499,36 +565,56 @@
         const accountSwitcher = document.querySelector(
             '[data-testid="SideNav_AccountSwitcher_Button"]',
         );
-        if (!accountSwitcher) return null;
+        if (accountSwitcher) {
+            const handleSpan = [
+                ...accountSwitcher.querySelectorAll("span"),
+            ].find((span) => span.textContent.trim().startsWith("@"));
+            return handleSpan ? handleSpan.textContent.trim().slice(1) : null;
+        }
 
-        const handleSpan = [...accountSwitcher.querySelectorAll("span")].find(
-            (span) => span.textContent.trim().startsWith("@"),
+        // 新UIのアカウントメニューはaria-labelが表示言語に依存するため、サイドバー内でアバター画像(alt="@ハンドル")を持つメニューボタンとして探す。
+        const avatar = document.querySelector(
+            'header button[aria-haspopup="menu"] img[alt^="@"]',
         );
-        return handleSpan ? handleSpan.textContent.trim().slice(1) : null;
+        return avatar ? avatar.getAttribute("alt").slice(1) : null;
     }
 
     // ポストの投稿者のハンドルを取得する
     function getTweetAuthorHandle(tweet) {
-        const link = tweet.querySelector(
-            '[data-testid="User-Name"] a[href^="/"]',
-        );
+        // 新UIにはUser-Nameがない。
+        // リポスト表示ではリポストした人へのリンクが先に来るため、先頭のリンクではなく"@"で始まるハンドル表記のリンクを使う。
+        const link =
+            tweet.querySelector('[data-testid="User-Name"] a[href^="/"]') ||
+            [...tweet.querySelectorAll('a[href^="/"]')].find((a) =>
+                a.textContent.trim().startsWith("@"),
+            );
         if (!link) return null;
         return link.getAttribute("href").split("/").filter(Boolean)[0] || null;
+    }
+
+    // 新UIのフォロー中一覧には三点メニューがなく、フォロー中の相手にだけ確認ダイアログを開く解除ボタンがある。
+    // フォローしていない相手の「フォロー」ボタンはダイアログを開かないため、aria-haspopupで区別する。
+    function getNativeUnfollowButton(cell) {
+        return (
+            cell.querySelector('button[data-testid$="-unfollow"]') ||
+            cell.querySelector(
+                'button[data-slot="xds-button"][aria-haspopup="dialog"]',
+            )
+        );
     }
 
     // 各要素にボタンを追加する処理
     function addActionButtons() {
         // 1. タイムライン等のツイートに対する処理
         const currentUserHandle = getCurrentUserHandle();
-        const tweets = document.querySelectorAll(
-            'article[data-testid="tweet"]:not([data-custom-action-added])',
-        );
-        tweets.forEach((tweet) => {
-            const caret = tweet.querySelector('[data-testid="caret"]');
+        getUnprocessedPosts().forEach((tweet) => {
+            const caret = getPostMenuButton(tweet);
             if (!caret) return;
 
             const targetContainer = caret.parentElement;
             if (!targetContainer) return;
+
+            const getMenuButton = () => getPostMenuButton(tweet);
 
             tweet.setAttribute("data-custom-action-added", "true");
 
@@ -541,19 +627,14 @@
 
             // 自分のポストはブロック・ミュート・興味がない操作ができないため、代わりにDeleteのみ表示する。
             if (!isOwnPost) {
+                // カスタムボタンの挿入でコンテナの子が変わる前にGrokボタンを特定しておく。
+                const grokBtn = getGrokButton(tweet, caret);
+
                 const blockBtn = createActionButton("Block", "block", () =>
-                    executeCurrentMenuAction(
-                        tweet,
-                        '[data-testid="caret"]',
-                        "block",
-                    ),
+                    executeCurrentMenuAction(getMenuButton, "block"),
                 );
                 const muteBtn = createActionButton("Mute", "mute", () =>
-                    executeCurrentMenuAction(
-                        tweet,
-                        '[data-testid="caret"]',
-                        "mute",
-                    ),
+                    executeCurrentMenuAction(getMenuButton, "mute"),
                 );
 
                 targetContainer.insertBefore(blockBtn, caret);
@@ -565,23 +646,19 @@
                     NOT_INTERESTED_ICON_SVG,
                     () =>
                         executeCurrentMenuAction(
-                            tweet,
-                            '[data-testid="caret"]',
+                            getMenuButton,
                             "notInterested",
                         ),
                 );
                 placeNotInterestedButton(
                     tweet,
                     targetContainer,
+                    grokBtn,
                     notInterestedBtn,
                 );
             } else {
                 const deleteBtn = createActionButton("Delete", "delete", () =>
-                    executeCurrentMenuAction(
-                        tweet,
-                        '[data-testid="caret"]',
-                        "delete",
-                    ),
+                    executeCurrentMenuAction(getMenuButton, "delete"),
                 );
 
                 targetContainer.insertBefore(deleteBtn, caret);
@@ -616,9 +693,7 @@
                 existingBlockBtn?.remove();
 
                 // フォロー中一覧には三点メニューがなく、標準の解除ボタンがある。
-                const nativeUnfollowBtn = cell.querySelector(
-                    'button[data-testid$="-unfollow"]',
-                );
+                const nativeUnfollowBtn = getNativeUnfollowButton(cell);
                 if (!nativeUnfollowBtn) return;
 
                 const targetContainer = nativeUnfollowBtn.parentElement;
@@ -689,24 +764,44 @@
 
             cell.setAttribute("data-custom-action-added", "true");
 
+            const getMenuButton = () =>
+                cell.querySelector('[aria-haspopup="menu"]');
             const blockBtn = createActionButton("Block", "block", () =>
-                executeCurrentMenuAction(
-                    cell,
-                    '[aria-haspopup="menu"]',
-                    "block",
-                ),
+                executeCurrentMenuAction(getMenuButton, "block"),
             );
             const actionType = isFollowersPage ? "removeFollower" : "unfollow";
             const unfollowBtn = createActionButton("Unfollow", actionType, () =>
-                executeCurrentMenuAction(
-                    cell,
-                    '[aria-haspopup="menu"]',
-                    actionType,
-                ),
+                executeCurrentMenuAction(getMenuButton, actionType),
             );
 
             targetContainer.insertBefore(blockBtn, menuBtn);
             targetContainer.insertBefore(unfollowBtn, blockBtn);
+        });
+
+        // 3. 新UIのフォロー中一覧に対する処理
+        // 新UIのセルは三点メニューを持たないため、フォロワー一覧等ではフォロワー削除・ブロックを実行できず、標準の解除ボタンがあるフォロー中一覧だけを対象にする。
+        // リストの親要素のidが "urt:following:<ハンドル>" となるため、URLではなくidで一覧の種類を判定する。
+        const newUiFollowingCells = document.querySelectorAll(
+            '[id^="urt:following:"] li[data-index]',
+        );
+        newUiFollowingCells.forEach((cell) => {
+            // 仮想リストでliが再利用されても属性は残るため、属性ではなくボタンの有無で処理済みかを判定する。
+            if (cell.querySelector(".custom-btn-unfollow")) return;
+
+            const nativeUnfollowBtn = getNativeUnfollowButton(cell);
+            if (!nativeUnfollowBtn?.parentElement) return;
+
+            cell.setAttribute("data-custom-action-added", "true");
+
+            const unfollowBtn = createActionButton(
+                "Unfollow",
+                "unfollow",
+                () => executeUnfollowButton(cell),
+            );
+            nativeUnfollowBtn.parentElement.insertBefore(
+                unfollowBtn,
+                nativeUnfollowBtn,
+            );
         });
     }
 
