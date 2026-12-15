@@ -503,11 +503,13 @@
     }
 
     function getGrokButton(post, menuBtn) {
+        // 旧UIのGrokボタンはヘッダーから下部のアクションバー(role="group")へ移されたため、アクションバー内のものは基準にしない。
+        // 基準にすると placeNotInterestedButton の遡りがヘッダーとアクションバーの共通祖先まで達し、ボタンがヘッダーの上に挿入される。
         const oldGrokBtn = [...post.querySelectorAll("[aria-label]")].find(
             (el) =>
                 (el.getAttribute("aria-label") || "")
                     .toLocaleLowerCase()
-                    .includes("grok"),
+                    .includes("grok") && !el.closest('[role="group"]'),
         );
         if (oldGrokBtn) return oldGrokBtn;
 
