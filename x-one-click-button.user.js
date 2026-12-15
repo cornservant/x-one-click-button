@@ -496,35 +496,31 @@
 
     // サイドバーのアカウント切り替えボタンから自分のハンドルを取得する
     function getCurrentUserHandle() {
-        const accountSwitcher = document.querySelector(
-            '[data-testid="SideNav_AccountSwitcher_Button"]',
+        const profileButton = document.querySelector(
+            '[aria-label="Profile"]',
         );
-        if (!accountSwitcher) return null;
-
-        const handleSpan = [...accountSwitcher.querySelectorAll("span")].find(
-            (span) => span.textContent.trim().startsWith("@"),
-        );
-        return handleSpan ? handleSpan.textContent.trim().slice(1) : null;
+        if (!profileButton) return null;
+        return profileButton.getAttribute("href").split("/").filter(Boolean)[0] || null;
     }
 
     // ポストの投稿者のハンドルを取得する
     function getTweetAuthorHandle(tweet) {
-        const link = tweet.querySelector(
-            '[data-testid="User-Name"] a[href^="/"]',
-        );
-        if (!link) return null;
-        return link.getAttribute("href").split("/").filter(Boolean)[0] || null;
+        return tweet.getAttribute("data-href").split("/").filter(Boolean)[0] || null;
+    }
+
+    function getFreshTweets() {
+      return document.querySelectorAll(
+        'div[role="article"]:not([data-custom-action-added])',
+      );
     }
 
     // 各要素にボタンを追加する処理
     function addActionButtons() {
         // 1. タイムライン等のツイートに対する処理
         const currentUserHandle = getCurrentUserHandle();
-        const tweets = document.querySelectorAll(
-            'article[data-testid="tweet"]:not([data-custom-action-added])',
-        );
+        const tweets = getFreshTweets();
         tweets.forEach((tweet) => {
-            const caret = tweet.querySelector('[data-testid="caret"]');
+            const caret = tweet.querySelector('button[aria-label="More"]');
             if (!caret) return;
 
             const targetContainer = caret.parentElement;
