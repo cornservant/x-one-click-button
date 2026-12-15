@@ -31,6 +31,7 @@ Adds an `Unfollow` button to the following list, letting you unfollow the select
 ![Unfollow/Block buttons added to the follower list](https://raw.githubusercontent.com/hakhatz2486/x-one-click-button/main/images/follower-list-buttons.png)
 
 Adds `Unfollow` and `Block` buttons to the follower list, letting you remove the selected account from your followers or block it.
+These buttons are shown only in the old UI.
 
 - Supports Japanese and English X menus
 - Follows X SPA navigation and dynamic list rendering
@@ -53,6 +54,7 @@ On the follower list, `Unfollow` removes the selected account from your follower
 - Confirmation dialogs are skipped, and the action executes automatically. Verify the target account before clicking an action button.
 - Unfollowing, removing followers, muting, and blocking are not automatically reversible.
 - The script may stop working if X changes its DOM structure or menu labels.
+- X is gradually rolling out a new UI to some users. In the new UI, follower list rows no longer have a "..." menu, so the follower list buttons are not shown.
 - This script operates through the X interface and does not use the X API or API keys.
 
 ## Changelog

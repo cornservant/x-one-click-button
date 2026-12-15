@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-10-28
+
+### Added
+
+- Added support for X's new UI, which is being rolled out to some users
+
+### Changed
+
+- In the new UI, the `Unfollow` / `Block` buttons are no longer shown on the follower list because its rows no longer have a "..." menu
+
 ## [1.2.1] - 2026-09-20
 
 ### Added

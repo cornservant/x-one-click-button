@@ -5,6 +5,16 @@
 形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) を参考にし、
 バージョン番号は [Semantic Versioning](https://semver.org/lang/ja/) に準拠します。
 
+## [1.3.0] - 2026-10-28
+
+### Added
+
+- 一部のユーザーに提供されているXの新UIに対応
+
+### Changed
+
+- 新UIのフォロワー一覧では各行に三点メニューがないため、`Unfollow` / `Block` ボタンを表示しないよう変更
+
 ## [1.2.1] - 2026-09-20
 
 ### Added
