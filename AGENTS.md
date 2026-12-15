@@ -17,7 +17,8 @@ directly and verifying behavior manually in a browser:
 
 1. Install a userscript manager (e.g. Tampermonkey) and load this file's contents (or point a local
    file/`@require` at it during development).
-2. Reload `x.com` or `twitter.com` and exercise the three surfaces the script targets:
+2. Reload `x.com` or `twitter.com` and exercise the three surfaces the script targets (on both the
+   old and the new UI — see Architecture):
    - A timeline/detail post (`article[data-testid="tweet"]`) — Block/Mute buttons and the
      "Not interested" icon.
    - `/<user>/following` — the Unfollow button next to the native follow-state button.
@@ -35,16 +36,39 @@ find a menu item matching known keywords → click it → optionally click the c
 X shows.** This same `executeAction`/`executeCurrentMenuAction` flow is reused for every menu-driven
 action (block, mute, unfollow-from-followers-list, remove-follower, not-interested).
 
+- **Old UI vs new UI.** X serves two DOMs side by side (an A/B rollout; which one you get can change
+  between page loads, even for the same account). The old UI has `data-testid` attributes
+  (`tweet`, `caret`, `UserCell`, `confirmationSheetConfirm`, ...). The new UI has almost none and is
+  built from `data-slot="xds-*"` components with Tailwind classes. There is no global UI flag:
+  each `get*` helper (`getUnprocessedPosts`, `getPostMenuButton`, `getGrokButton`,
+  `getCurrentUserHandle`, `getTweetAuthorHandle`, `getNativeUnfollowButton`, `getConfirmButton`)
+  tries the old-UI selector first and falls back to a structural new-UI selector. New-UI selectors
+  deliberately avoid `aria-label` text because it is localized (and the Grok button's label no longer
+  contains "grok"). Key new-UI facts:
+  - A post is an `article` without `data-testid` that contains
+    `button[data-slot="xds-menu-trigger"][aria-haspopup="menu"]`; the first such button in DOM order is
+    the header "..." menu (repost/share are later), and the Grok button is the other
+    `button[data-slot="xds-button"]` in the same parent.
+  - Confirmation dialogs are `[role="dialog"][data-slot="xds-modal-surface"]` with Cancel then Confirm,
+    so `clickAndConfirm` waits for a new dialog and clicks its last `xds-button`.
+  - List rows are `li[data-index]` under an element whose `id` is `urt:following:<handle>` /
+    `urt:followers:<handle>`. Rows have no "..." menu, so on the new UI only the following list gets an
+    `Unfollow` button (via the native `button[aria-haspopup="dialog"]`); follower-list buttons are
+    intentionally not shown.
 - **`ACTION_CONFIG`** is the single source of truth per action: the Japanese/English keywords to match
   in `[role="menuitem"]` text, keywords that must be *excluded* (to avoid matching the inverse action,
-  e.g. "Unblock" containing "Block"), whether X shows a `confirmationSheetConfirm` dialog for it, and
+  e.g. "Unblock" containing "Block"), whether X shows a confirmation dialog for it, and
   the hover colors used by the injected buttons. Adding a new menu-driven action starts here.
+  The menu itself is still `[role="menu"]`/`[role="menuitem"]` with the same wording in both UIs.
 - **`executeAction(menuBtn, actionType)`** clicks `menuBtn`, waits for a *newly opened* `[role="menu"]`
   via `waitForNewElement` (which diffs against elements already visible before the click, so stale
   menus from other open dropdowns are ignored), matches an item by keyword, and clicks it — then, if
-  `needsConfirm`, waits for and clicks a newly-appeared `confirmationSheetConfirm` button.
+  `needsConfirm`, hands off to `clickAndConfirm`, which waits for a newly-appeared
+  `confirmationSheetConfirm` button (old UI) or `xds-modal-surface` dialog (new UI) and confirms it.
+  Callers pass a `getMenuButton` function rather than an element so the button is re-queried at click
+  time (React may have replaced it since injection).
 - **`executeUnfollowButton`** is the one action that bypasses the menu flow entirely: the "Following"
-  list page exposes a native unfollow button directly (`button[data-testid$="-unfollow"]`), so this
+  list page exposes a native unfollow button directly (`getNativeUnfollowButton`), so this
   just clicks it and confirms.
 - **Button creation** has two variants sharing the same click/disable/success/failure lifecycle logic:
   `createActionButton` (bordered pill button with text, used for Block/Mute/Unfollow) and
@@ -54,16 +78,19 @@ action (block, mute, unfollow-from-followers-list, remove-follower, not-interest
   disable-all-during-action guard is shared across variants to prevent concurrent actions.
 - **`addActionButtons()`** is the injection entry point, called on initial load and re-scheduled (via
   `requestAnimationFrame`, deduped by `addButtonsScheduled`) whenever a `MutationObserver` on
-  `document.body` sees added nodes. It has two independent sections:
-  1. Tweets: finds `article[data-testid="tweet"]` not yet marked `data-custom-action-added`, inserts
-     Block/Mute before the tweet's caret button, then places the "Not interested" icon via
-     `placeNotInterestedButton`, which locates the tweet's Grok-actions button by `aria-label`
-     containing "grok" and inserts the icon into the DOM branch immediately before it (falling back to
-     right before Mute if no Grok button is found — X does not always render one).
-  2. Follow/follower list cells (`[data-testid="UserCell"]`): behavior branches on
+  `document.body` sees added nodes. It has three independent sections:
+  1. Posts (both UIs, via `getUnprocessedPosts`): skips posts already marked `data-custom-action-added`,
+     inserts Block/Mute before the post's "..." menu button, then places the "Not interested" icon via
+     `placeNotInterestedButton` immediately before the Grok button found by `getGrokButton` (in the
+     new UI it sits in the same container as the menu button; in the old UI it is in a sibling DOM
+     branch). Falls back to right before Mute if no Grok button is found — X does not always render one.
+  2. Old-UI follow/follower list cells (`[data-testid="UserCell"]`): behavior branches on
      `location.pathname` (`following` vs `followers` vs other list pages), since the "following" list
      has a different native control than everywhere else, and existing buttons from a prior SPA
      navigation must be detected and swapped when the page type changes without a full reload.
+  3. New-UI following list rows (`[id^="urt:following:"] li[data-index]`): adds `Unfollow` before the
+     native button. Because the list is virtualized and `li` elements are reused, the guard is the
+     presence of `.custom-btn-unfollow` rather than the attribute.
 - The `data-custom-action-added` attribute is the reprocessing guard (per tweet/cell) and also doubles
   as the marker `createActionButton`/`createIconActionButton` walk up to when fading out the
   completed container on success.
